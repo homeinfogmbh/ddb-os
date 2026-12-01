@@ -8,6 +8,8 @@ Type=simple
 User=iperf3
 Group=iperf3
 ExecStart=/usr/bin/iperf3 -s
+Restart=always
+RestartSec=5
 
 [Install]
 WantedBy=multi-user.target
