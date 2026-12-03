@@ -7,6 +7,10 @@ Type=simple
 User=digsig
 Group=digsig
 PassEnvironment=XDG_RUNTIME_DIR WAYLAND_DISPLAY
+Environment=WAYLAND_DISPLAY=wayland-0
+# Cage creates its Wayland socket only after its unit counts as started.
+# Wait up to 10 s for it instead of failing and restarting 5 s later.
+ExecStartPre=/bin/sh -c 'for i in $(seq 100); do [ -S /run/user/$(id -u)/wayland-0 ] && exit 0; sleep 0.1; done; echo "Wayland socket not found" >&2; exit 1'
 ExecStart=/bin/sh -c 'XDG_RUNTIME_DIR=/run/user/$(id -u digsig) exec /usr/bin/wayvnc -C /etc/wayvnc.conf'
 Restart=on-failure
 #PAMName=cage
