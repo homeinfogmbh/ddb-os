@@ -3,7 +3,7 @@
     "updateIntervalMinutes": 1,
     "linkTargetMode": "allow",
     "popupMode": "allow",
-    "default": "https://portal.homeinfo.de/homeinfo/" 
+    "default": "https://portal.homeinfo.de/startklar/"
   },
   "whitelist": [
     {
