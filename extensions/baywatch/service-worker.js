@@ -5,7 +5,10 @@ try {
 }
 
 const ALARM_NAME = "fetch_config";
+const RETRY_ALARM_NAME = "fetch_config_retry";
+const RETRY_DELAY_MINUTES = 0.5;  // Chromium's minimum alarm delay (30 s)
 const BAYWATCH_API_URL = "https://portal.homeinfo.de/api/baywatch";
+const BAYWATCH_API_HOST = new URL(BAYWATCH_API_URL).hostname;
 
 // Initial setup
 chrome.runtime.onInstalled.addListener(async () => {
@@ -28,7 +31,7 @@ chrome.runtime.onStartup.addListener(async () => {
 });
 
 chrome.alarms.onAlarm.addListener(async (alarm) => {
-  if (alarm.name === ALARM_NAME) {
+  if (alarm.name === ALARM_NAME || alarm.name === RETRY_ALARM_NAME) {
     // console.log("[Service Worker] Alarm triggered: Fetching config...");
     await fetchAndApplyConfig();
   }
@@ -255,10 +258,14 @@ async function getSystemId() {
         // console.log("[Service Worker] SystemId from GET parameter:", systemId);
       }
       
-      // Priority 2: Extract from hostname (only if no GET parameter)
+      // Priority 2: Extract from hostname (only if no GET parameter).
+      // Not for the portal itself: on a portal page without ?system= (e.g.
+      // the fallback page) this would yield "portal", which was then cached
+      // and sent to the API as the system ID from then on.
       if (!systemId) {
         const hostname = url.hostname;
-        if (hostname && !hostname.includes('chrome') && !hostname.includes('newtab')) {
+        if (hostname && hostname !== BAYWATCH_API_HOST
+            && !hostname.includes('chrome') && !hostname.includes('newtab')) {
           const hostParts = hostname.split('.');
           if (hostParts.length > 0 && hostParts[0] !== 'www') {
             systemId = hostParts[0];
@@ -331,8 +338,22 @@ async function fetchAndApplyConfig() {
   } catch (error) {
     console.error("[Service Worker] API fetch failed:", error);
   }
-  
-  // Step 2: Fallback to local mock file if API fails
+
+  const stored = await chrome.storage.local.get(['appConfig', 'configHash', 'configSource']);
+
+  // API failed (e.g. no network yet right after boot): keep the last config
+  // the API delivered instead of replacing it with the local mock. The mock's
+  // "default" is a demo page; tabs sent there (network error page, crash)
+  // stayed on it for good. Retry soon instead of waiting for the next interval.
+  if (!data) {
+    await chrome.alarms.create(RETRY_ALARM_NAME, { delayInMinutes: RETRY_DELAY_MINUTES });
+    if (stored.appConfig && stored.configSource === 'api') {
+      console.warn("[Service Worker] API unavailable, keeping last API config; retrying");
+      return;
+    }
+  }
+
+  // Step 2: Fallback to local mock file if API fails and there is no API config yet
   if (!data) {
     try {
       const localConfigUrl = chrome.runtime.getURL('mock-cms/config.json');
@@ -357,8 +378,11 @@ async function fetchAndApplyConfig() {
   
   // console.log("[Service Worker] Config fetched successfully from:", configSource);
   
+  if (configSource === 'api') {
+    await chrome.alarms.clear(RETRY_ALARM_NAME);
+  }
+
   // Check for changes
-  const stored = await chrome.storage.local.get(['appConfig', 'configHash']);
   const oldHash = stored.configHash;
   const newHash = JSON.stringify(data);
   
@@ -389,6 +413,31 @@ async function fetchAndApplyConfig() {
 
   // Update Blocking Rules
   await updateDnrRules(data.whitelist, BAYWATCH_API_URL);
+
+  // First API config after running on the local fallback: bring tabs that
+  // were sent to the fallback's default page back to the real default.
+  if (configSource === 'api' && stored.configSource === 'local') {
+    await leaveFallbackPage(stored.appConfig, data);
+  }
+}
+
+/**
+ * Send tabs showing the local fallback config's default page to the default
+ * page of the API config.
+ */
+async function leaveFallbackPage(localConfig, apiConfig) {
+  const fallbackUrl = localConfig && localConfig.config && localConfig.config.default;
+  const defaultUrl = apiConfig && apiConfig.config && apiConfig.config.default;
+  if (!fallbackUrl || !defaultUrl || fallbackUrl === defaultUrl) {
+    return;
+  }
+  const tabs = await chrome.tabs.query({});
+  for (const tab of tabs) {
+    if (tab.url && tab.url.startsWith(fallbackUrl)) {
+      console.warn("[Service Worker] Leaving fallback page:", tab.url, "->", defaultUrl);
+      chrome.tabs.update(tab.id, { url: defaultUrl });
+    }
+  }
 }
 
 // Helper to ensure we can reach the config server
